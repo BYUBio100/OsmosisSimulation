@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Osmosis Simulator (with Timer & Chart)</title>
+  <style>
+    :root{font-family:system-ui,-apple-system,Segoe UI,Roboto,'Helvetica Neue',Arial;margin:0}
+    body{display:flex;flex-direction:column;gap:12px;padding:16px;background:#fafafa;color:#111}
+    h1{font-size:20px;margin:0}
+    .container{display:flex;gap:18px;align-items:flex-start}
+    .controls{width:360px;display:flex;flex-direction:column;gap:8px}
+    label{font-size:13px}
+    .slider-row{display:flex;gap:8px;align-items:center}
+    input[type=range]{flex:1}
+    .readout{display:flex;gap:8px;align-items:center}
+    .canvas{background:linear-gradient(180deg,#eaf6ff,#f4fbff);padding:12px;border-radius:10px;box-shadow:0 2px 6px rgba(0,0,0,0.06)}
+    svg{width:620px;height:240px;background:transparent;display:block}
+    .chart{margin-top:10px;background:#fff;padding:8px;border-radius:8px}
+    .btns{display:flex;gap:8px}
+    button{padding:8px 10px;border-radius:6px;border:1px solid #bbb;background:#fff;cursor:pointer}
+    button.primary{background:#0b78d1;color:white;border-color:#0769b6}
+    .legend{font-size:13px}
+    .small{font-size:12px;color:#444}
+    .meters{display:flex;gap:10px}
+    .meter{background:#fff;padding:8px;border-radius:8px;box-shadow:0 1px 3px rgba(0,0,0,0.04)}
+    .footer{font-size:13px;color:#444'}
+    .controls-row{display:flex;gap:8px;align-items:center}
+  </style>
+</head>
+<body>
+  <h1>Osmosis Simulator</h1>
+  <p class="small">Adjust salt concentration inside the cell and in the surrounding solution (0%–10%). Water flows from lower solute concentration → higher solute concentration. Solute mass is conserved; only water volume changes. Chart shows concentrations vs time.</p>
+
+  <div class="container">
+    <div class="controls">
+      <div>
+        <label>Cell (inside) salt concentration: <b id="inConcLabel">2%</b></label>
+        <div class="slider-row">
+          <input id="inConc" type="range" min="0" max="10" step="0.1" value="2">
+          <input id="inConcNum" type="number" min="0" max="10" step="0.1" value="2" style="width:68px">
+        </div>
+      </div>
+
+      <div>
+        <label>Outside solution salt concentration: <b id="outConcLabel">4%</b></label>
+        <div class="slider-row">
+          <input id="outConc" type="range" min="0" max="10" step="0.1" value="4">
+          <input id="outConcNum" type="number" min="0" max="10" step="0.1" value="4" style="width:68px">
+        </div>
+      </div>
+
+      <div class="readout meters">
+        <div class="meter">
+          <div class="small">Inside volume</div>
+          <div id="inVol">1.000</div>
+        </div>
+        <div class="meter">
+          <div class="small">Outside volume</div>
+          <div id="outVol">5.000</div>
+        </div>
+      </div>
+
+      <div class="controls-row">
+        <div class="btns">
+          <button id="startBtn" class="primary">Start</button>
+          <button id="pauseBtn">Pause</button>
+          <button id="resetBtn">Reset</button>
+        </div>
+        <div style="margin-left:8px">
+          <div class="small">Timer: <b id="simTimer">0.00</b> s</div>
+        </div>
+      </div>
+
+      <div style="margin-top:4px">
+        <label>Flow coefficient (speed): <span id="kLabel">0.60</span></label>
+        <input id="kRange" type="range" min="0.05" max="2" step="0.05" value="0.6">
+      </div>
+
+      <div style="display:flex;gap:8px;align-items:center;margin-top:6px">
+        <button id="clearGraph">Clear Graph</button>
+        <button id="exportCSV">Export CSV</button>
+      </div>
+
+      <div class="legend">
+        <p><b>Notes</b>: Solute mass inside and outside stays fixed. The chart records concentrations while simulation runs.</p>
+      </div>
+    </div>
+
+    <div style="flex:1">
+      <div class="canvas">
+        <svg id="svg" viewBox="0 0 620 240" xmlns="http://www.w3.org/2000/svg">
+          <g id="cellGroup" transform="translate(140,120)">
+            <circle id="cell" cx="0" cy="0" r="70" fill="#fff" stroke="#4a90e2" stroke-width="4"/>
+          </g>
+          <text x="62" y="24" class="small">Cell interior</text>
+          <text x="360" y="24" class="small">Outside solution</text>
+        </svg>
+
+        <div class="chart">
+          <canvas id="chart" width="600" height="160"></canvas>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="footer small">Initial volumes: inside = 1.0 units, outside = 5.0 units. Concentration displayed as % = (solute mass / volume)*100.</div>
+
+  <script>
+    // DOM
+    const inConc = document.getElementById('inConc');
+    const outConc = document.getElementById('outConc');
+    const inConcNum = document.getElementById('inConcNum');
+    const outConcNum = document.getElementById('outConcNum');
+    const inConcLabel = document.getElementById('inConcLabel');
+    const outConcLabel = document.getElementById('outConcLabel');
+    const inVolEl = document.getElementById('inVol');
+    const outVolEl = document.getElementById('outVol');
+    const startBtn = document.getElementById('startBtn');
+    const pauseBtn = document.getElementById('pauseBtn');
+    const resetBtn = document.getElementById('resetBtn');
+    const kRange = document.getElementById('kRange');
+    const kLabel = document.getElementById('kLabel');
+    const simTimerEl = document.getElementById('simTimer');
+    const clearGraphBtn = document.getElementById('clearGraph');
+    const exportCSVBtn = document.getElementById('exportCSV');
+
+    const chartCanvas = document.getElementById('chart');
+    const ctx = chartCanvas.getContext('2d');
+
+    // constants
+    const V_IN_INIT = 1.0;
+    const V_OUT_INIT = 5.0;
+
+    // state
+    let state = {
+      V_in: V_IN_INIT,
+      V_out: V_OUT_INIT,
+      solute_in: 0,
+      solute_out: 0,
+      running: false,
+      lastTime: null,
+      simTime: 0
+    };
+
+    // recorded data
+    let data = { t: [], inPct: [], outPct: [] };
+
+    // helpers
+    function concInPct(){ return (state.solute_in / state.V_in) * 100; }
+    function concOutPct(){ return (state.solute_out / state.V_out) * 100; }
+
+    function setInitialConcentrations(){
+      const ci = parseFloat(inConc.value) || 0;
+      const co = parseFloat(outConc.value) || 0;
+      state.V_in = V_IN_INIT;
+      state.V_out = V_OUT_INIT;
+      state.solute_in = (ci/100) * V_IN_INIT;
+      state.solute_out = (co/100) * V_OUT_INIT;
+      state.simTime = 0;
+      data.t = [0];
+      data.inPct = [ci];
+      data.outPct = [co];
+      updateReadouts();
+      updateCellGraphics();
+      drawChart();
+      simTimerEl.textContent = state.simTime.toFixed(2);
+    }
+
+    function updateReadouts(){
+      inVolEl.textContent = state.V_in.toFixed(3);
+      outVolEl.textContent = state.V_out.toFixed(3);
+      inConcLabel.textContent = concInPct().toFixed(2) + '%';
+      outConcLabel.textContent = concOutPct().toFixed(2) + '%';
+    }
+
+    function updateCellGraphics(){
+      const cell = document.getElementById('cell');
+      const baseAreaPerUnit = 5000;
+      const area = Math.max(0.0001, state.V_in) * baseAreaPerUnit;
+      const r = Math.sqrt(area / Math.PI);
+      cell.setAttribute('r', Math.max(18, Math.min(120, r)));
+      simTimerEl.textContent = state.simTime.toFixed(2);
+      updateReadouts();
+    }
+
+    // push a sample (only call when you want to record)
+    function pushSample(dt){
+      state.simTime += dt;
+      data.t.push(state.simTime);
+      data.inPct.push(concInPct());
+      data.outPct.push(concOutPct());
+      if(data.t.length > 5000){
+        data.t.shift(); data.inPct.shift(); data.outPct.shift();
+      }
+    }
+
+    // simulation step
+    function step(dt){
+      // dt in seconds
+      const ci = state.solute_in / state.V_in;
+      const co = state.solute_out / state.V_out;
+      const diff = ci - co; // positive => water into cell
+      const k = parseFloat(kRange.value) || 0.6;
+      const dV = k * diff * dt;
+
+      if(dV > 0){
+        const max = Math.max(0.0001, state.V_out - 0.02);
+        const actual = Math.min(dV, max);
+        state.V_in += actual;
+        state.V_out -= actual;
+      } else {
+        const max = Math.max(0.0001, state.V_in - 0.02);
+        const actual = Math.max(dV, -max);
+        state.V_in += actual;
+        state.V_out -= actual;
+      }
+
+      // record sample for charting
+      pushSample(dt);
+      updateCellGraphics();
+    }
+
+    // chart drawing (safe against tMax == 0)
+    function drawChart(){
+      const w = chartCanvas.width;
+      const h = chartCanvas.height;
+      ctx.clearRect(0,0,w,h);
+      ctx.fillStyle = '#fff'; ctx.fillRect(0,0,w,h);
+
+      const padLeft = 40, padRight = 12, padTop = 8, padBottom = 24;
+      const plotW = w - padLeft - padRight;
+      const plotH = h - padTop - padBottom;
+      const x0 = padLeft, y0 = padTop + plotH;
+
+      // determine tMax safely
+      const lastT = data.t.length ? data.t[data.t.length - 1] : 0;
+      const tMax = Math.max(10, lastT); // never less than 10s to avoid zero-width
+      const yMin = 0, yMax = 10;
+
+      // axes
+      ctx.strokeStyle = '#666'; ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x0, y0); ctx.lineTo(x0 + plotW, y0); // x-axis
+      ctx.moveTo(x0, y0); ctx.lineTo(x0, y0 - plotH); // y-axis
+      ctx.stroke();
+
+      // horizontal grid & labels
+      ctx.fillStyle = '#444'; ctx.font = '11px system-ui, Arial';
+      for(let yy = 0; yy <= 10; yy += 2){
+        const py = y0 - ((yy - yMin) / (yMax - yMin)) * plotH;
+        ctx.fillText(yy + '%', 6, py + 4);
+        ctx.strokeStyle = '#eee';
+        ctx.beginPath(); ctx.moveTo(x0, py); ctx.lineTo(x0 + plotW, py); ctx.stroke();
+      }
+
+      // x ticks
+      const ticks = 5;
+      for(let i = 0; i <= ticks; i++){
+        const tx = x0 + (i / ticks) * plotW;
+        const tVal = (i / ticks) * tMax;
+        ctx.fillStyle = '#444'; ctx.fillText(tVal.toFixed(0) + 's', tx - 10, y0 + 14);
+      }
+
+      function mapPoint(t, val){
+        const x = x0 + (t / tMax) * plotW;
+        const y = y0 - ((val - yMin) / (yMax - yMin)) * plotH;
+        return [x, y];
+      }
+
+      // draw outside (orange dashed)
+      if(data.t.length > 0){
+        ctx.beginPath();
+        for(let i = 0; i < data.t.length; i++){
+          const [x, y] = mapPoint(data.t[i], data.outPct[i]);
+          if(i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.lineWidth = 2; ctx.setLineDash([6, 4]); ctx.strokeStyle = '#ff8c42'; ctx.stroke(); ctx.setLineDash([]);
+      }
+
+      // draw inside (blue solid)
+      if(data.t.length > 0){
+        ctx.beginPath();
+        for(let i = 0; i < data.t.length; i++){
+          const [x, y] = mapPoint(data.t[i], data.inPct[i]);
+          if(i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.lineWidth = 2.5; ctx.strokeStyle = '#1f78b4'; ctx.stroke();
+      }
+
+      // legend
+      ctx.fillStyle = '#1f78b4'; ctx.fillRect(w - 140, 6, 12, 8); ctx.fillStyle = '#000'; ctx.fillText('Inside %', w - 120, 14);
+      ctx.fillStyle = '#ff8c42'; ctx.fillRect(w - 140, 26, 12, 8); ctx.fillStyle = '#000'; ctx.fillText('Outside %', w - 120, 34);
+    }
+
+    // animation loop
+    let lastDraw = 0;
+    function loop(ts){
+      if(!state.running) return;
+      if(!state.lastTime) state.lastTime = ts;
+      const dtMs = ts - state.lastTime;
+      state.lastTime = ts;
+      const dt = Math.min(0.1, dtMs / 1000);
+      step(dt);
+      // draw chart ~10 fps
+      if(ts - lastDraw > 100){ drawChart(); lastDraw = ts; }
+      requestAnimationFrame(loop);
+    }
+
+    // UI wiring
+    function wireControls(){
+      function syncIn(v){ inConc.value = v; inConcNum.value = v; }
+      function syncOut(v){ outConc.value = v; outConcNum.value = v; }
+
+      inConc.addEventListener('input', ()=>{ syncIn(inConc.value); setInitialConcentrations(); });
+      outConc.addEventListener('input', ()=>{ syncOut(outConc.value); setInitialConcentrations(); });
+      inConcNum.addEventListener('change', ()=>{ let v = parseFloat(inConcNum.value) || 0; v = Math.max(0, Math.min(10, v)); syncIn(v); setInitialConcentrations(); });
+      outConcNum.addEventListener('change', ()=>{ let v = parseFloat(outConcNum.value) || 0; v = Math.max(0, Math.min(10, v)); syncOut(v); setInitialConcentrations(); });
+
+      startBtn.addEventListener('click', ()=>{
+        if(!state.running){ state.running = true; state.lastTime = null; requestAnimationFrame(loop); }
+      });
+      pauseBtn.addEventListener('click', ()=>{ state.running = false; state.lastTime = null; });
+      resetBtn.addEventListener('click', ()=>{
+        state.running = false;
+        inConc.value = 2; outConc.value = 4;
+        inConcNum.value = 2; outConcNum.value = 4;
+        setInitialConcentrations();
+      });
+      kRange.addEventListener('input', ()=>{ kLabel.textContent = parseFloat(kRange.value).toFixed(2); });
+
+      clearGraphBtn.addEventListener('click', ()=>{
+        data.t = [state.simTime];
+        data.inPct = [concInPct()];
+        data.outPct = [concOutPct()];
+        drawChart();
+      });
+
+      exportCSVBtn.addEventListener('click', ()=>{
+        let csv = 'time_s,inside_pct,outside_pct\n';
+        for(let i = 0; i < data.t.length; i++){
+          csv += data.t[i].toFixed(3) + ',' + data.inPct[i].toFixed(6) + ',' + data.outPct[i].toFixed(6) + '\n';
+        }
+        const blob = new Blob([csv], { type: 'text/csv' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a'); a.href = url; a.download = 'osmosis_data.csv'; a.click(); URL.revokeObjectURL(url);
+      });
+    }
+
+    // init
+    wireControls();
+    setInitialConcentrations();
+    drawChart();
+  </script>
+</body>
+</html>
